@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Literal, Optional
 
@@ -79,6 +80,7 @@ class RespondRequest(BaseModel):
     code_snapshot: Optional[str] = Field(default=None, max_length=8000)
     code_language: Optional[str] = Field(default=None, max_length=30)
     diagram_snapshot: Optional[dict[str, Any]] = None
+    expected_turn: Optional[int] = Field(default=None, ge=0)
 
 
 class CommandRequest(BaseModel):
@@ -87,6 +89,7 @@ class CommandRequest(BaseModel):
     code_snapshot: Optional[str] = Field(default=None, max_length=8000)
     code_language: Optional[str] = Field(default=None, max_length=30)
     diagram_snapshot: Optional[dict[str, Any]] = None
+    expected_turn: Optional[int] = Field(default=None, ge=0)
 
 
 class EndRequest(BaseModel):
@@ -1076,63 +1079,40 @@ async def start_interview(
     }
 
 
+@asynccontextmanager
+async def _nonblocking_session_turn(
+    session_id: str,
+    user_id: str,
+    expected_turn: Optional[int] = None,
+):
+    """Acquire session lock fail-fast (409 on overlap) and validate active turn state."""
+    lock = _get_session_lock(session_id)
+    if not await lock.try_acquire():
+        raise HTTPException(409, "Previous turn is still being processed")
+    try:
+        session = await _get_session_for_user(session_id, user_id)
+        if session.status != "active":
+            raise HTTPException(400, "Session already completed")
+        if expected_turn is not None and expected_turn != session.total_questions:
+            raise HTTPException(
+                409,
+                f"Turn mismatch: expected turn {expected_turn}, session is at turn {session.total_questions}",
+            )
+        yield session
+    finally:
+        await lock.arelease()
+
+
 @router.post("/respond")
 async def respond(
     payload: RespondRequest,
     current_user: User = Depends(get_current_user),
 ):
-    lock = _get_session_lock(payload.session_id)
-    try:
-        async with lock:
-            session = await _get_session_for_user(payload.session_id, str(current_user.id))
-            if session.status != "active":
-                raise HTTPException(400, "Session already completed")
-
-            try:
-                if payload.command != "answer":
-                    return await _process_command_turn(
-                        session,
-                        payload.command,
-                        transport="rest",
-                        stream=False,
-                        code_snapshot=payload.code_snapshot,
-                        code_language=payload.code_language,
-                        diagram_snapshot=payload.diagram_snapshot,
-                    )
-
-                turn = await _process_answer_turn(
-                    session,
-                    payload.answer,
-                    transport="rest",
-                    stream=False,
-                    delivery_metrics=payload.delivery_metrics,
-                    code_snapshot=payload.code_snapshot,
-                    code_language=payload.code_language,
-                    diagram_snapshot=payload.diagram_snapshot,
-                )
-            except ValueError as exc:
-                raise HTTPException(400, str(exc))
-
-            if turn["should_end"]:
-                turn["summary"] = await _finalize_session(session)
-            return turn
-    except SessionLockTimeoutError:
-        raise HTTPException(409, "Previous turn is still being processed")
-
-
-@router.post("/command")
-async def session_command(
-    payload: CommandRequest,
-    current_user: User = Depends(get_current_user),
-):
-    """Execute a mid-turn command ('hint', 'skip_topic', 'pause') against the active LangGraph checkpoint."""
-    lock = _get_session_lock(payload.session_id)
-    try:
-        async with lock:
-            session = await _get_session_for_user(payload.session_id, str(current_user.id))
-            if session.status != "active":
-                raise HTTPException(400, "Session already completed")
-            try:
+    async with _nonblocking_session_turn(
+        payload.session_id, str(current_user.id), payload.expected_turn
+    ) as session:
+        try:
+            if payload.command != "answer":
                 return await _process_command_turn(
                     session,
                     payload.command,
@@ -1142,10 +1122,46 @@ async def session_command(
                     code_language=payload.code_language,
                     diagram_snapshot=payload.diagram_snapshot,
                 )
-            except ValueError as exc:
-                raise HTTPException(400, str(exc))
-    except SessionLockTimeoutError:
-        raise HTTPException(409, "Previous turn is still being processed")
+
+            turn = await _process_answer_turn(
+                session,
+                payload.answer,
+                transport="rest",
+                stream=False,
+                delivery_metrics=payload.delivery_metrics,
+                code_snapshot=payload.code_snapshot,
+                code_language=payload.code_language,
+                diagram_snapshot=payload.diagram_snapshot,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+        if turn["should_end"]:
+            turn["summary"] = await _finalize_session(session)
+        return turn
+
+
+@router.post("/command")
+async def session_command(
+    payload: CommandRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Execute a mid-turn command ('hint', 'skip_topic', 'pause') against the active LangGraph checkpoint."""
+    async with _nonblocking_session_turn(
+        payload.session_id, str(current_user.id), payload.expected_turn
+    ) as session:
+        try:
+            return await _process_command_turn(
+                session,
+                payload.command,
+                transport="rest",
+                stream=False,
+                code_snapshot=payload.code_snapshot,
+                code_language=payload.code_language,
+                diagram_snapshot=payload.diagram_snapshot,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
 
 @router.get("/sessions/{session_id}/checkpoints")
