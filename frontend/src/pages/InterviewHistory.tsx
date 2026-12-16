@@ -60,9 +60,14 @@ interface LoopHistoryItem {
   target_company?: string | null;
   target_role?: string | null;
   experience_level: string;
+  use_resume?: boolean;
+  resume_id?: string | null;
+  current_round_index?: number;
   rounds: Array<{
     round_index: number;
     round_type: string;
+    max_questions?: number;
+    session_id?: string | null;
     status: 'pending' | 'active' | 'completed';
     avg_score?: number | null;
   }>;
@@ -413,9 +418,35 @@ export default function InterviewHistory() {
                                   PDF
                                 </Button>
                               </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">In progress</span>
-                            )}
+                            ) : (() => {
+                              const activeRound =
+                                loop.rounds.find((r) => r.status === 'active' && r.session_id) ||
+                                (typeof loop.current_round_index === 'number'
+                                  ? loop.rounds[loop.current_round_index]
+                                  : undefined);
+                              if (!activeRound?.session_id) {
+                                return <span className="text-xs text-muted-foreground">In progress</span>;
+                              }
+                              const params = new URLSearchParams({
+                                loopId: loop.id,
+                                sessionId: activeRound.session_id,
+                                mode: 'questions',
+                                questions: String(activeRound.max_questions || 5),
+                                experience_level: loop.experience_level || 'fresher',
+                              });
+                              if (loop.target_company) params.set('company', loop.target_company);
+                              if (loop.target_role) params.set('role', loop.target_role);
+                              if (loop.resume_id) params.set('resume_id', loop.resume_id);
+                              if (loop.use_resume !== undefined) params.set('use_resume', String(loop.use_resume));
+                              return (
+                                <Button asChild variant="outline" size="xs">
+                                  <Link to={`/ai-interview/${activeRound.round_type}?${params.toString()}`}>
+                                    Resume
+                                    <ArrowRight className="size-3.5" />
+                                  </Link>
+                                </Button>
+                              );
+                            })()}
                           </TableCell>
                         </TableRow>
                       ))}

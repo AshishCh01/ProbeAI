@@ -321,3 +321,75 @@ def test_loop_advances_and_completes(monkeypatch):
         )
     )
     assert pdf_response.media_type == "application/pdf"
+
+
+def test_hiring_packet_preserves_zero_round_scores():
+    loop = SimpleNamespace(
+        target_company=None,
+        target_role=None,
+        experience_level="fresher",
+        rounds=[],
+    )
+    packet = ai_interview_router._derive_hiring_packet(
+        loop,
+        [
+            {"round_type": "dsa", "avg_score": 80},
+            {"round_type": "system_design", "avg_score": 0},
+            {"round_type": "behavioral", "avg_score": 70},
+        ],
+    )
+    assert packet["overall"] == 50.0
+    assert packet["competencies"]["architecture"] == 0.0
+    assert packet["verdict"] == "Lean No Hire"
+
+
+def test_serialize_loop_includes_use_resume():
+    loop = SimpleNamespace(
+        id=PydanticObjectId(),
+        target_company=None,
+        target_role=None,
+        experience_level="fresher",
+        resume_id="resume-123",
+        job_description=None,
+        rounds=[],
+        current_round_index=0,
+        status="active",
+        hiring_packet=None,
+        created_at=datetime.now(timezone.utc),
+        completed_at=None,
+    )
+    serialized = ai_interview_router._serialize_loop(loop)
+    assert serialized["use_resume"] is True
+
+
+def test_get_session_snapshot_endpoint(monkeypatch):
+    user = _user()
+    fake_session = SimpleNamespace(id=PydanticObjectId())
+
+    async def fake_get_session(session_id, user_id):
+        assert user_id == str(user.id)
+        return fake_session
+
+    async def fake_build_snapshot(session):
+        return {
+            "type": "session_state",
+            "session_id": str(session.id),
+            "status": "active",
+            "max_questions": 10,
+            "messages": [{"role": "ai", "content": "Opening question"}],
+        }
+
+    monkeypatch.setattr(ai_interview_router, "_get_session_for_user", fake_get_session)
+    monkeypatch.setattr(ai_interview_router, "_build_session_snapshot", fake_build_snapshot)
+
+    client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        res = client.get(f"/ai-interview/sessions/{fake_session.id}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["session_id"] == str(fake_session.id)
+        assert body["max_questions"] == 10
+        assert body["messages"][0]["content"] == "Opening question"
+    finally:
+        app.dependency_overrides.clear()
