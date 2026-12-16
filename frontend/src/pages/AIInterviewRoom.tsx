@@ -205,7 +205,7 @@ function formatDuration(secs: number): string {
 
 function AIInterviewRoomContent() {
   const { roundType = 'technical' } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const initialMode = searchParams.get('mode') === 'timed' ? 'timed' : 'questions';
   const durationMins = Math.min(90, Math.max(5, parseInt(searchParams.get('duration') || '30', 10) || 30));
@@ -229,10 +229,12 @@ function AIInterviewRoomContent() {
   const customSkillsKey = customSkillsParam.join(',');
   const forceRest = searchParams.get('transport') === 'rest';
   const loopId = searchParams.get('loopId');
-  const existingLoopSessionId = searchParams.get('sessionId');
+  const existingSessionId = searchParams.get('sessionId');
   const navigate = useNavigate();
 
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionCompany, setSessionCompany] = useState<string | null>(company);
+  const [sessionRole, setSessionRole] = useState<string | null>(role);
   const [sessionMode, setSessionMode] = useState<'questions' | 'timed'>(initialMode);
   const [sessionMaxQ, setSessionMaxQ] = useState<number>(initialMaxQ);
   const [sessionDurationMins, setSessionDurationMins] = useState<number>(durationMins);
@@ -301,6 +303,8 @@ function AIInterviewRoomContent() {
   const pendingCommandRef = useRef<'hint' | 'skip_topic' | null>(null);
   const qNumRef = useRef(0);
   const liveStartedRef = useRef(false);
+  const autoEndedRef = useRef(false);
+  const endEarlyRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     finishedRef.current = finished;
@@ -385,8 +389,8 @@ function AIInterviewRoomContent() {
       const data = (await res.json()) as LoopState;
       setLoopState(data);
       const matchedRound =
-        (existingLoopSessionId
-          ? data.rounds?.find((r) => r.session_id === existingLoopSessionId)
+        (existingSessionId
+          ? data.rounds?.find((r) => r.session_id === existingSessionId)
           : undefined) || data.rounds?.[data.current_round_index];
       if (typeof matchedRound?.max_questions === 'number' && matchedRound.max_questions > 0) {
         setSessionMaxQ(matchedRound.max_questions);
@@ -395,7 +399,7 @@ function AIInterviewRoomContent() {
     } catch {
       return null;
     }
-  }, [loopId, existingLoopSessionId]);
+  }, [loopId, existingSessionId]);
 
   const applySummary = useCallback((summary: InterviewSummary) => {
     setResults(summary);
@@ -415,6 +419,8 @@ function AIInterviewRoomContent() {
   const applySessionSnapshot = useCallback(
     (ev: any) => {
       if (!ev || typeof ev !== 'object') return;
+      if (ev.target_company) setSessionCompany(ev.target_company);
+      if (ev.target_role) setSessionRole(ev.target_role);
       if (ev.topic) setCurrentTopic(ev.topic);
       if (ev.difficulty) setCurrentDifficulty(ev.difficulty);
       if (ev.action) setLastAction(ev.action);
@@ -787,11 +793,11 @@ function AIInterviewRoomContent() {
     setErrorMsg('');
     setStatusText('Starting adaptive interview…');
     try {
-      if (loopId && existingLoopSessionId) {
-        setSessionId(existingLoopSessionId);
+      if (existingSessionId) {
+        setSessionId(existingSessionId);
         setSessionMode(initialMode);
-        const loopPromise = loadLoopState();
-        if (initialLoopSession && initialLoopSession.session_id === existingLoopSessionId) {
+        const loopPromise = loopId ? loadLoopState() : Promise.resolve(null);
+        if (initialLoopSession && initialLoopSession.session_id === existingSessionId) {
           setQNum(initialLoopSession.question_number || 1);
           setCurrentTopic(initialLoopSession.topic || '');
           setCurrentDifficulty(initialLoopSession.difficulty || initialDifficulty || 'medium');
@@ -829,11 +835,11 @@ function AIInterviewRoomContent() {
           }
         } else {
           const snapRes = await authFetch(
-            `/ai-interview/sessions/${encodeURIComponent(existingLoopSessionId)}`,
+            `/ai-interview/sessions/${encodeURIComponent(existingSessionId)}`,
           );
           if (!snapRes.ok) {
             const err = await snapRes.json().catch(() => ({}));
-            throw new Error(err.detail || `Failed to load loop round (${snapRes.status})`);
+            throw new Error(err.detail || `Failed to load interview session (${snapRes.status})`);
           }
           const snapData = await snapRes.json();
           applySessionSnapshot(snapData);
@@ -842,7 +848,7 @@ function AIInterviewRoomContent() {
         setLoading(false);
         setStatusText('');
         if (!forceRest) {
-          connectWebSocket(existingLoopSessionId);
+          connectWebSocket(existingSessionId);
         } else {
           setWsStatus('rest_fallback');
         }
@@ -872,6 +878,9 @@ function AIInterviewRoomContent() {
       }
       const data = await res.json();
       setSessionId(data.session_id);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('sessionId', data.session_id);
+      setSearchParams(nextParams, { replace: true, state: location.state });
       setQNum(data.question_number || 1);
       setSessionMode(data.mode === 'timed' ? 'timed' : 'questions');
       if (typeof data.duration_mins === 'number') setSessionDurationMins(data.duration_mins);
@@ -937,8 +946,11 @@ function AIInterviewRoomContent() {
     forceRest,
     connectWebSocket,
     loopId,
-    existingLoopSessionId,
+    existingSessionId,
     loadLoopState,
+    searchParams,
+    setSearchParams,
+    location.state,
   ]);
 
   useEffect(() => {
@@ -1219,6 +1231,25 @@ function AIInterviewRoomContent() {
       setStatusText('');
     }
   };
+  endEarlyRef.current = endEarly;
+
+  useEffect(() => {
+    if (
+      sessionMode !== 'timed' ||
+      deadlineTs === null ||
+      !sessionId ||
+      finished ||
+      loading ||
+      autoEndedRef.current
+    ) {
+      return;
+    }
+    if (nowSec >= deadlineTs) {
+      autoEndedRef.current = true;
+      toast.info('Time is up — wrapping up your interview.');
+      void endEarlyRef.current();
+    }
+  }, [sessionMode, deadlineTs, nowSec, sessionId, finished, loading]);
 
   const advanceLoop = async () => {
     if (!loopId || advancingLoop) return;
@@ -1293,7 +1324,7 @@ function AIInterviewRoomContent() {
   };
 
   const roundTitle = ROUND_TITLES[roundType] || 'AI Interview';
-  const sessionHeading = company ? `${company} · ${roundTitle}` : roundTitle;
+  const sessionHeading = sessionCompany ? `${sessionCompany} · ${roundTitle}` : roundTitle;
 
   // ── End-of-Interview Summary Report (Yoodli-inspired) ──
   if (finished && results) {
@@ -1323,7 +1354,7 @@ function AIInterviewRoomContent() {
               { label: 'Summary' },
             ]}
             title="Interview Complete"
-            description={`${sessionHeading}${role ? ` · ${role}` : ''} · ${results.total_questions} evaluated ${results.total_questions === 1 ? 'answer' : 'answers'} · ${formatDuration(results.duration_secs || timer)}`}
+            description={`${sessionHeading}${sessionRole ? ` · ${sessionRole}` : ''} · ${results.total_questions} evaluated ${results.total_questions === 1 ? 'answer' : 'answers'} · ${formatDuration(results.duration_secs || timer)}`}
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1744,7 +1775,7 @@ function AIInterviewRoomContent() {
             <h1 className="text-base sm:text-lg font-semibold tracking-tight text-foreground truncate">
               {sessionHeading}
             </h1>
-            {role && <StatusBadge tone="neutral">{role}</StatusBadge>}
+            {sessionRole && <StatusBadge tone="neutral">{sessionRole}</StatusBadge>}
             <StatusBadge tone="accent" className="font-mono tabular-nums">
               {sessionMode === 'timed' ? `Q${qNum} · ${sessionDurationMins}m Timed` : `Q${qNum}/${sessionMaxQ}`}
             </StatusBadge>
@@ -2428,6 +2459,19 @@ export default function AIInterviewRoom() {
   const { roundType = 'technical' } = useParams();
   const [searchParams] = useSearchParams();
   const loopId = searchParams.get('loopId') || '';
-  const sessionId = searchParams.get('sessionId') || '';
-  return <AIInterviewRoomContent key={`${roundType}:${loopId}:${sessionId}`} />;
+  const urlSessionId = searchParams.get('sessionId') || '';
+  const instanceSeqRef = useRef(0);
+  const prevRef = useRef({ roundType, loopId, urlSessionId });
+
+  if (
+    prevRef.current.roundType !== roundType ||
+    prevRef.current.loopId !== loopId ||
+    (prevRef.current.urlSessionId !== '' && prevRef.current.urlSessionId !== urlSessionId) ||
+    (loopId !== '' && prevRef.current.urlSessionId !== urlSessionId)
+  ) {
+    instanceSeqRef.current += 1;
+  }
+  prevRef.current = { roundType, loopId, urlSessionId };
+
+  return <AIInterviewRoomContent key={instanceSeqRef.current} />;
 }
