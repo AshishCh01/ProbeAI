@@ -579,6 +579,7 @@ def _serialize_loop(loop: LoopSession) -> dict[str, Any]:
         "target_company": loop.target_company,
         "target_role": loop.target_role,
         "experience_level": loop.experience_level,
+        "use_resume": bool(loop.resume_id),
         "resume_id": loop.resume_id,
         "job_description": loop.job_description,
         "rounds": loop.rounds,
@@ -632,13 +633,13 @@ def _derive_hiring_packet(
     ]
     overall = round(sum(scores) / len(scores), 1) if scores else 0.0
 
-    def round_score(round_type: str) -> float:
+    def round_score(round_type: str) -> Optional[float]:
         matching = [
             float(r.get("avg_score") or 0)
             for r in round_reports
             if r.get("round_type") == round_type
         ]
-        return round(sum(matching) / len(matching), 1) if matching else 0.0
+        return round(sum(matching) / len(matching), 1) if matching else None
 
     dsa_score = round_score("dsa")
     technical_score = round_score("technical")
@@ -647,17 +648,22 @@ def _derive_hiring_packet(
     behavioral_score = round_score("behavioral")
     hr_score = round_score("hr")
 
-    problem_solving = round(sum(v for v in (dsa_score, technical_score, resume_score) if v) / max(
-        len([v for v in (dsa_score, technical_score, resume_score) if v]), 1
-    ), 1)
-    architecture = system_score or overall
-    communication_behavioral = round(sum(v for v in (behavioral_score, hr_score) if v) / max(
-        len([v for v in (behavioral_score, hr_score) if v]), 1
-    ), 1) if (behavioral_score or hr_score) else overall
-    role_company_fit = round(
-        (overall + (behavioral_score or hr_score or overall) + (dsa_score or technical_score or overall)) / 3,
-        1,
+    ps_parts = [v for v in (dsa_score, technical_score, resume_score) if v is not None]
+    problem_solving = round(sum(ps_parts) / len(ps_parts), 1) if ps_parts else 0.0
+    architecture = system_score if system_score is not None else overall
+    cb_parts = [v for v in (behavioral_score, hr_score) if v is not None]
+    communication_behavioral = round(sum(cb_parts) / len(cb_parts), 1) if cb_parts else overall
+    fit_behavioral = (
+        behavioral_score
+        if behavioral_score is not None
+        else (hr_score if hr_score is not None else overall)
     )
+    fit_technical = (
+        dsa_score
+        if dsa_score is not None
+        else (technical_score if technical_score is not None else overall)
+    )
+    role_company_fit = round((overall + fit_behavioral + fit_technical) / 3, 1)
 
     competencies = {
         "problem_solving": problem_solving,
@@ -1162,6 +1168,16 @@ async def session_command(
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+
+
+@router.get("/sessions/{session_id}")
+async def get_session_snapshot_endpoint(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Fetch current interview session state snapshot for REST hydration/recovery."""
+    session = await _get_session_for_user(session_id, str(current_user.id))
+    return await _build_session_snapshot(session)
 
 
 @router.get("/sessions/{session_id}/checkpoints")

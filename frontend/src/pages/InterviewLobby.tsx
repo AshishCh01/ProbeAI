@@ -321,8 +321,8 @@ export default function InterviewLobby() {
           method: 'POST',
           body: JSON.stringify({
             rounds: [...preset.rounds],
-            target_company: '',
-            target_role: '',
+            target_company: null,
+            target_role: null,
             experience_level: experienceLevel,
             ...(useResume && activeResume ? { resume_id: activeResume.id, use_resume: true } : { use_resume: false }),
             ...(jobDescription.trim() ? { job_description: jobDescription.trim() } : {}),
@@ -339,13 +339,19 @@ export default function InterviewLobby() {
         loopId: data.loop_id,
         sessionId: first.session_id,
         mode: 'questions',
+        questions: String(first.max_questions || numQ[0]),
         experience_level: experienceLevel,
         use_resume: String(useResume),
       });
       if (useResume && activeResume) params.set('resume_id', activeResume.id);
-      if (jobDescription.trim()) params.set('job_description', jobDescription.trim());
 
-      navigate(`/ai-interview/${first.round_type}?${params.toString()}`);
+      const cleanJd = jobDescription.trim();
+      navigate(`/ai-interview/${first.round_type}?${params.toString()}`, {
+        state: {
+          ...(cleanJd ? { jobDescription: cleanJd } : {}),
+          ...(data.current_session ? { initialSession: data.current_session } : {}),
+        },
+      });
     } catch (err: any) {
       toast.error(err?.message || 'Could not start onsite loop.');
     } finally {

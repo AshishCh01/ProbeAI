@@ -174,6 +174,9 @@ interface LoopState {
   target_company?: string | null;
   target_role?: string | null;
   experience_level: string;
+  use_resume?: boolean;
+  resume_id?: string | null;
+  job_description?: string | null;
   rounds: LoopRound[];
   current_round_index: number;
   status: 'active' | 'completed';
@@ -200,23 +203,25 @@ function formatDuration(secs: number): string {
   return `${m}:${s}`;
 }
 
-export default function AIInterviewRoom() {
+function AIInterviewRoomContent() {
   const { roundType = 'technical' } = useParams();
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const initialMode = searchParams.get('mode') === 'timed' ? 'timed' : 'questions';
   const durationMins = Math.min(90, Math.max(5, parseInt(searchParams.get('duration') || '30', 10) || 30));
-  const maxQ = Math.min(20, Math.max(1, parseInt(searchParams.get('questions') || '5', 10) || 5));
+  const initialMaxQ = Math.min(20, Math.max(1, parseInt(searchParams.get('questions') || '5', 10) || 5));
   const company = searchParams.get('company');
   const role = searchParams.get('role');
   const initialDifficulty = searchParams.get('difficulty');
   const initialExperienceLevel = searchParams.get('experience_level') || 'fresher';
   const useResumeParam = searchParams.get('use_resume') !== 'false';
   const resumeIdParam = searchParams.get('resume_id');
+  const locationState = location.state as { jobDescription?: string; initialSession?: any } | null;
   const jobDescriptionParam =
-    ((location.state as { jobDescription?: string } | null)?.jobDescription ||
+    (locationState?.jobDescription ||
       searchParams.get('job_description') ||
       '').trim();
+  const initialLoopSession = locationState?.initialSession;
   const customSkillsParam = (searchParams.get('custom_skills') || '')
     .split(',')
     .map((s) => s.trim())
@@ -229,6 +234,7 @@ export default function AIInterviewRoom() {
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionMode, setSessionMode] = useState<'questions' | 'timed'>(initialMode);
+  const [sessionMaxQ, setSessionMaxQ] = useState<number>(initialMaxQ);
   const [sessionDurationMins, setSessionDurationMins] = useState<number>(durationMins);
   const [deadlineTs, setDeadlineTs] = useState<number | null>(null);
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
@@ -376,13 +382,20 @@ export default function AIInterviewRoom() {
     try {
       const res = await authFetch(`/ai-interview/loops/${encodeURIComponent(loopId)}`);
       if (!res.ok) return null;
-      const data = await res.json();
+      const data = (await res.json()) as LoopState;
       setLoopState(data);
-      return data as LoopState;
+      const matchedRound =
+        (existingLoopSessionId
+          ? data.rounds?.find((r) => r.session_id === existingLoopSessionId)
+          : undefined) || data.rounds?.[data.current_round_index];
+      if (typeof matchedRound?.max_questions === 'number' && matchedRound.max_questions > 0) {
+        setSessionMaxQ(matchedRound.max_questions);
+      }
+      return data;
     } catch {
       return null;
     }
-  }, [loopId]);
+  }, [loopId, existingLoopSessionId]);
 
   const applySummary = useCallback((summary: InterviewSummary) => {
     setResults(summary);
@@ -398,6 +411,52 @@ export default function AIInterviewRoom() {
       wsRef.current = null;
     }
   }, [loopId, loadLoopState]);
+
+  const applySessionSnapshot = useCallback(
+    (ev: any) => {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.topic) setCurrentTopic(ev.topic);
+      if (ev.difficulty) setCurrentDifficulty(ev.difficulty);
+      if (ev.action) setLastAction(ev.action);
+      if (ev.action_reason) setAgentNote(ev.action_reason);
+      if (ev.streak) setStreak(ev.streak);
+      if (ev.question_number) setQNum(ev.question_number);
+      if (typeof ev.max_questions === 'number' && ev.max_questions > 0) {
+        setSessionMaxQ(ev.max_questions);
+      }
+      if (ev.mode === 'timed' || ev.mode === 'questions') setSessionMode(ev.mode);
+      if (typeof ev.duration_mins === 'number') setSessionDurationMins(ev.duration_mins);
+      if (typeof ev.deadline_ts === 'number') setDeadlineTs(ev.deadline_ts);
+      if (ev.experience_level) setExperienceLevel(ev.experience_level);
+      if (typeof ev.has_resume === 'boolean') setHasResume(ev.has_resume);
+      if (typeof ev.has_job_description === 'boolean') setHasJobDescription(ev.has_job_description);
+      if (Array.isArray(ev.memory_weak_topics)) setMemoryWeakTopics(ev.memory_weak_topics);
+      if (ev.resume_source === 'resume' || ev.resume_source === 'custom_skills' || ev.resume_source === 'none') {
+        setResumeSource(ev.resume_source);
+      }
+
+      if (ev.status === 'completed' && ev.summary) {
+        applySummary(ev.summary);
+        return;
+      }
+
+      if (Array.isArray(ev.messages) && ev.messages.length > 0) {
+        let aiIdx = 0;
+        const restored: TranscriptMessage[] = ev.messages.map((m: any) => {
+          if (m.role === 'ai') {
+            aiIdx += 1;
+            return { ...m, qNum: aiIdx };
+          }
+          return m;
+        });
+        setMessages((prev) => (restored.length > prev.length ? restored : prev));
+        setLoading(false);
+        setStatusText('');
+        streamingRef.current = false;
+      }
+    },
+    [applySummary],
+  );
 
   const connectWebSocket = useCallback(
     (sid: string) => {
@@ -438,43 +497,7 @@ export default function AIInterviewRoom() {
           authRetriedRef.current = false;
           setWsStatus('connected');
           setErrorMsg('');
-
-          if (ev.topic) setCurrentTopic(ev.topic);
-          if (ev.difficulty) setCurrentDifficulty(ev.difficulty);
-          if (ev.action) setLastAction(ev.action);
-          if (ev.action_reason) setAgentNote(ev.action_reason);
-          if (ev.streak) setStreak(ev.streak);
-          if (ev.question_number) setQNum(ev.question_number);
-          if (ev.mode === 'timed' || ev.mode === 'questions') setSessionMode(ev.mode);
-          if (typeof ev.duration_mins === 'number') setSessionDurationMins(ev.duration_mins);
-          if (typeof ev.deadline_ts === 'number') setDeadlineTs(ev.deadline_ts);
-          if (ev.experience_level) setExperienceLevel(ev.experience_level);
-          if (typeof ev.has_resume === 'boolean') setHasResume(ev.has_resume);
-          if (typeof ev.has_job_description === 'boolean') setHasJobDescription(ev.has_job_description);
-          if (Array.isArray(ev.memory_weak_topics)) setMemoryWeakTopics(ev.memory_weak_topics);
-          if (ev.resume_source === 'resume' || ev.resume_source === 'custom_skills' || ev.resume_source === 'none') {
-            setResumeSource(ev.resume_source);
-          }
-
-          if (ev.status === 'completed' && ev.summary) {
-            applySummary(ev.summary);
-            return;
-          }
-
-          if (Array.isArray(ev.messages) && ev.messages.length > 0) {
-            let aiIdx = 0;
-            const restored: TranscriptMessage[] = ev.messages.map((m: any) => {
-              if (m.role === 'ai') {
-                aiIdx += 1;
-                return { ...m, qNum: aiIdx };
-              }
-              return m;
-            });
-            setMessages((prev) => (restored.length > prev.length ? restored : prev));
-            setLoading(false);
-            setStatusText('');
-            streamingRef.current = false;
-          }
+          applySessionSnapshot(ev);
           return;
         }
 
@@ -643,7 +666,7 @@ export default function AIInterviewRoom() {
         }
       };
     },
-    [applySummary, forceRest, speak],
+    [applySessionSnapshot, applySummary, forceRest, speak],
   );
 
   const liveVoice = useGeminiLiveVoice({
@@ -767,14 +790,61 @@ export default function AIInterviewRoom() {
       if (loopId && existingLoopSessionId) {
         setSessionId(existingLoopSessionId);
         setSessionMode(initialMode);
-        await loadLoopState();
+        const loopPromise = loadLoopState();
+        if (initialLoopSession && initialLoopSession.session_id === existingLoopSessionId) {
+          setQNum(initialLoopSession.question_number || 1);
+          setCurrentTopic(initialLoopSession.topic || '');
+          setCurrentDifficulty(initialLoopSession.difficulty || initialDifficulty || 'medium');
+          setLastAction(initialLoopSession.action || 'start');
+          setAgentNote(initialLoopSession.action_reason || 'Opening question');
+          setStreak(initialLoopSession.streak || { good: 0, weak: 0 });
+          setHasResume(Boolean(initialLoopSession.has_resume));
+          if (typeof initialLoopSession.has_job_description === 'boolean') {
+            setHasJobDescription(initialLoopSession.has_job_description);
+          }
+          if (Array.isArray(initialLoopSession.memory_weak_topics)) {
+            setMemoryWeakTopics(initialLoopSession.memory_weak_topics);
+          }
+          setResumeSource(
+            initialLoopSession.resume_source === 'resume' || initialLoopSession.resume_source === 'custom_skills'
+              ? initialLoopSession.resume_source
+              : initialLoopSession.has_resume
+                ? 'resume'
+                : 'none',
+          );
+          if (initialLoopSession.experience_level) {
+            setExperienceLevel(initialLoopSession.experience_level);
+          }
+          if (initialLoopSession.question) {
+            setMessages([
+              {
+                role: 'ai',
+                content: initialLoopSession.question,
+                qNum: initialLoopSession.question_number || 1,
+                topic: initialLoopSession.topic,
+                difficulty: initialLoopSession.difficulty,
+              },
+            ]);
+            speak(initialLoopSession.question);
+          }
+        } else {
+          const snapRes = await authFetch(
+            `/ai-interview/sessions/${encodeURIComponent(existingLoopSessionId)}`,
+          );
+          if (!snapRes.ok) {
+            const err = await snapRes.json().catch(() => ({}));
+            throw new Error(err.detail || `Failed to load loop round (${snapRes.status})`);
+          }
+          const snapData = await snapRes.json();
+          applySessionSnapshot(snapData);
+        }
+        await loopPromise;
         setLoading(false);
         setStatusText('');
         if (!forceRest) {
           connectWebSocket(existingLoopSessionId);
         } else {
           setWsStatus('rest_fallback');
-          setAgentNote('Existing loop round loaded');
         }
         return;
       }
@@ -786,7 +856,7 @@ export default function AIInterviewRoom() {
           target_company: company,
           target_role: role,
           difficulty: initialDifficulty,
-          max_questions: initialMode === 'timed' ? 20 : maxQ,
+          max_questions: initialMode === 'timed' ? 20 : initialMaxQ,
           mode: initialMode,
           ...(initialMode === 'timed' ? { duration_mins: durationMins } : {}),
           use_resume: useResumeParam,
@@ -853,7 +923,7 @@ export default function AIInterviewRoom() {
     company,
     role,
     initialDifficulty,
-    maxQ,
+    initialMaxQ,
     initialMode,
     durationMins,
     useResumeParam,
@@ -861,13 +931,14 @@ export default function AIInterviewRoom() {
     initialExperienceLevel,
     customSkillsKey,
     jobDescriptionParam,
+    initialLoopSession,
+    applySessionSnapshot,
     speak,
     forceRest,
     connectWebSocket,
     loopId,
     existingLoopSessionId,
     loadLoopState,
-    initialMode,
   ]);
 
   useEffect(() => {
@@ -1173,14 +1244,19 @@ export default function AIInterviewRoom() {
         loopId,
         sessionId: nextSession.session_id || nextRound.session_id,
         mode: 'questions',
+        questions: String(nextRound.max_questions || sessionMaxQ),
         experience_level: data.loop.experience_level || 'fresher',
       });
       if (data.loop.target_company) params.set('company', data.loop.target_company);
       if (data.loop.target_role) params.set('role', data.loop.target_role);
       if (data.loop.resume_id) params.set('resume_id', data.loop.resume_id);
       if (data.loop.use_resume !== undefined) params.set('use_resume', String(data.loop.use_resume));
-      if (data.loop.job_description) params.set('job_description', data.loop.job_description);
-      navigate(`/ai-interview/${nextRound.round_type}?${params.toString()}`);
+      navigate(`/ai-interview/${nextRound.round_type}?${params.toString()}`, {
+        state: {
+          ...(data.loop.job_description ? { jobDescription: data.loop.job_description } : {}),
+          ...(nextSession ? { initialSession: nextSession } : {}),
+        },
+      });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not advance the onsite loop.');
     } finally {
@@ -1316,7 +1392,7 @@ export default function AIInterviewRoom() {
                     {Object.entries(loopState.hiring_packet.competencies).map(([name, score]) => (
                       <div key={name} className="rounded-lg border border-border p-3">
                         <p className="text-[11px] text-muted-foreground">
-                          {name.replace('_', ' ').replace('_', ' ').toUpperCase()}
+                          {name.replaceAll('_', ' ').toUpperCase()}
                         </p>
                         <p className="text-lg font-semibold font-mono tabular-nums mt-1">{score}/100</p>
                       </div>
@@ -1328,7 +1404,7 @@ export default function AIInterviewRoom() {
                       <div className="flex flex-wrap gap-2">
                         {loopState.hiring_packet.rounds.map((round) => (
                           <StatusBadge key={`${round.round_index}-${round.round_type}`} tone={scoreTone(round.avg_score)}>
-                            R{round.round_index + 1} {round.round_type.replace('_', ' ')} · {round.avg_score}
+                            R{round.round_index + 1} {round.round_type.replaceAll('_', ' ')} · {round.avg_score}
                           </StatusBadge>
                         ))}
                       </div>
@@ -1374,7 +1450,7 @@ export default function AIInterviewRoom() {
                     <p className="text-xs text-muted-foreground mt-1">
                       Round score: {results.avg_score}/100
                       {loopState.rounds[loopState.current_round_index + 1]
-                        ? ` · Next: ${loopState.rounds[loopState.current_round_index + 1].round_type.replace('_', ' ')}`
+                        ? ` · Next: ${loopState.rounds[loopState.current_round_index + 1].round_type.replaceAll('_', ' ')}`
                         : ''}
                     </p>
                   </div>
@@ -1635,7 +1711,7 @@ export default function AIInterviewRoom() {
   const progressPct =
     sessionMode === 'timed' && remainingSecs !== null && totalTimedSecs > 0
       ? Math.min(100, Math.round(((totalTimedSecs - remainingSecs) / totalTimedSecs) * 100))
-      : Math.min(100, Math.round((qNum / maxQ) * 100));
+      : Math.min(100, Math.round((qNum / sessionMaxQ) * 100));
 
   return (
     <AppShell pageTitle={sessionHeading}>
@@ -1655,7 +1731,7 @@ export default function AIInterviewRoom() {
                           : 'neutral'
                     }
                   >
-                    Round {index + 1}/{loopState.rounds.length}: {round.round_type.replace('_', ' ').toUpperCase()}
+                    Round {index + 1}/{loopState.rounds.length}: {round.round_type.replaceAll('_', ' ').toUpperCase()}
                   </StatusBadge>
                 </div>
               ))}
@@ -1670,7 +1746,7 @@ export default function AIInterviewRoom() {
             </h1>
             {role && <StatusBadge tone="neutral">{role}</StatusBadge>}
             <StatusBadge tone="accent" className="font-mono tabular-nums">
-              {sessionMode === 'timed' ? `Q${qNum} · ${sessionDurationMins}m Timed` : `Q${qNum}/${maxQ}`}
+              {sessionMode === 'timed' ? `Q${qNum} · ${sessionDurationMins}m Timed` : `Q${qNum}/${sessionMaxQ}`}
             </StatusBadge>
           </div>
 
@@ -1821,7 +1897,7 @@ export default function AIInterviewRoom() {
             muted={liveVoice.muted}
             micLevel={liveVoice.micLevel}
             qNum={qNum}
-            maxQ={maxQ}
+            maxQ={sessionMaxQ}
             sessionMode={sessionMode}
             currentTopic={currentTopic}
             interviewerText={liveInterviewerText}
@@ -2346,4 +2422,12 @@ export default function AIInterviewRoom() {
       </div>
     </AppShell>
   );
+}
+
+export default function AIInterviewRoom() {
+  const { roundType = 'technical' } = useParams();
+  const [searchParams] = useSearchParams();
+  const loopId = searchParams.get('loopId') || '';
+  const sessionId = searchParams.get('sessionId') || '';
+  return <AIInterviewRoomContent key={`${roundType}:${loopId}:${sessionId}`} />;
 }
