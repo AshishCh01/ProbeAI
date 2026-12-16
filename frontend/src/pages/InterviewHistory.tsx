@@ -280,9 +280,21 @@ export default function InterviewHistory() {
                                 <FileText className="size-3.5" />
                                 View
                               </Button>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">In progress</span>
-                            )}
+                            ) : (() => {
+                              const params = new URLSearchParams({
+                                sessionId: item.id,
+                              });
+                              if (item.target_company) params.set('company', item.target_company);
+                              if (item.target_role) params.set('role', item.target_role);
+                              return (
+                                <Button asChild variant="outline" size="xs">
+                                  <Link to={`/ai-interview/${item.round_type}?${params.toString()}`}>
+                                    Resume
+                                    <ArrowRight className="size-3.5" />
+                                  </Link>
+                                </Button>
+                              );
+                            })()}
                           </TableCell>
                         </TableRow>
                       ))}
