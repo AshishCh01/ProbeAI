@@ -284,8 +284,9 @@ export default function InterviewLobby() {
     setSkillInput('');
   };
 
+  const isLoopMode = launchMode === 'loop';
   const selectedRound = ROUNDS.find((r) => r.key === selected);
-  const blockedForResumeGrill = selected === 'resume_grill' && !hasReadyResume;
+  const blockedForResumeGrill = !isLoopMode && selected === 'resume_grill' && !hasReadyResume;
 
   const handleStart = () => {
     if (!selected || blockedForResumeGrill) return;
@@ -325,7 +326,7 @@ export default function InterviewLobby() {
             experience_level: experienceLevel,
             ...(useResume && activeResume ? { resume_id: activeResume.id, use_resume: true } : { use_resume: false }),
             ...(jobDescription.trim() ? { job_description: jobDescription.trim() } : {}),
-            max_questions: mode === 'timed' ? 5 : numQ[0],
+            max_questions: numQ[0],
           }),
         });
         const body = await res.json().catch(() => null);
@@ -358,7 +359,11 @@ export default function InterviewLobby() {
         <PageHeader
           breadcrumbs={[{ label: 'Workspace', to: '/dashboard' }, { label: 'AI Interview' }]}
           title="Adaptive AI Interview"
-          description="Select an interview round and question count. The LangGraph interviewer adapts difficulty and follow-ups based on your answers and uploaded resume."
+          description={
+            isLoopMode
+              ? 'Choose a multi-round onsite preset and questions per round. The LangGraph interviewer adapts difficulty and follow-ups across every round.'
+              : 'Select an interview round and question count. The LangGraph interviewer adapts difficulty and follow-ups based on your answers and uploaded resume.'
+          }
           actions={
             <div className="flex items-center gap-2">
               <Button asChild variant="outline" size="sm">
@@ -443,73 +448,77 @@ export default function InterviewLobby() {
           )}
         </section>
 
-        {/* Round Cards */}
-        <section className="space-y-2.5">
-          <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            1. Choose Round Type
-          </Label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {ROUNDS.map((round) => {
-              const Icon = round.icon;
-              const isSelected = selected === round.key;
-              return (
-                <button
-                  key={round.key}
-                  type="button"
-                  onClick={() => setSelected(round.key)}
-                  className={cn(
-                    'text-left rounded-xl border p-5 transition-colors flex flex-col justify-between gap-4 cursor-pointer',
-                    isSelected
-                      ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
-                      : 'border-border bg-card hover:bg-accent/40',
-                  )}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={cn(
-                          'size-9 rounded-lg border flex items-center justify-center',
-                          isSelected
-                            ? 'border-primary/30 bg-primary/10 text-primary'
-                            : 'border-border bg-muted text-muted-foreground',
-                        )}
-                      >
-                        <Icon className="size-4" />
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {round.requiresResume && (
-                          <StatusBadge tone={hasReadyResume ? 'success' : 'warning'}>
-                            {hasReadyResume ? 'Resume Ready' : 'Requires Resume'}
-                          </StatusBadge>
-                        )}
-                        {isSelected && (
-                          <StatusBadge tone="accent">
-                            <Check className="size-3" />
-                            Selected
-                          </StatusBadge>
-                        )}
+        {/* Round Cards (Single Round mode only) */}
+        {!isLoopMode && (
+          <section className="space-y-2.5">
+            <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              1. Choose Round Type
+            </Label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {ROUNDS.map((round) => {
+                const Icon = round.icon;
+                const isSelected = selected === round.key;
+                return (
+                  <button
+                    key={round.key}
+                    type="button"
+                    onClick={() => setSelected(round.key)}
+                    className={cn(
+                      'text-left rounded-xl border p-5 transition-colors flex flex-col justify-between gap-4 cursor-pointer',
+                      isSelected
+                        ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                        : 'border-border bg-card hover:bg-accent/40',
+                    )}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={cn(
+                            'size-9 rounded-lg border flex items-center justify-center',
+                            isSelected
+                              ? 'border-primary/30 bg-primary/10 text-primary'
+                              : 'border-border bg-muted text-muted-foreground',
+                          )}
+                        >
+                          <Icon className="size-4" />
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {round.requiresResume && (
+                            <StatusBadge tone={hasReadyResume ? 'success' : 'warning'}>
+                              {hasReadyResume ? 'Resume Ready' : 'Requires Resume'}
+                            </StatusBadge>
+                          )}
+                          {isSelected && (
+                            <StatusBadge tone="accent">
+                              <Check className="size-3" />
+                              Selected
+                            </StatusBadge>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-semibold text-foreground">{round.title}</h3>
+                        <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                          {round.desc}
+                        </p>
                       </div>
                     </div>
-                    <div>
-                      <h3 className="text-sm font-semibold text-foreground">{round.title}</h3>
-                      <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                        {round.desc}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-mono text-muted-foreground">
-                    Focus: {round.focus}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      Focus: {round.focus}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Candidate Profile & Resume */}
         <section className="space-y-2.5">
           <Label className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            2. Candidate Profile &amp; Resume (Optional except Deep-Dive)
+            {isLoopMode
+              ? '1. Candidate Profile & Resume (Optional)'
+              : '2. Candidate Profile & Resume (Optional except Deep-Dive)'}
           </Label>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Experience Level */}
@@ -556,7 +565,9 @@ export default function InterviewLobby() {
                       Resume &amp; Skills Context
                     </CardTitle>
                     <CardDescription className="text-xs">
-                      Attach a resume for project-tailored questions, add quick skills, or start with standard questions.
+                      {isLoopMode
+                        ? 'Attach a resume for project-tailored questions across your loop, or start with standard questions.'
+                        : 'Attach a resume for project-tailored questions, add quick skills, or start with standard questions.'}
                     </CardDescription>
                   </div>
                   <input
@@ -639,14 +650,15 @@ export default function InterviewLobby() {
                         No resume uploaded yet — uploading a PDF or DOCX unlocks project &amp; skill-tailored questions.
                       </p>
                       <p className="mt-0.5">
-                        Use <strong>Quick Upload PDF / DOCX</strong> above, add quick skills below, or start right away with standard round questions.
+                        Use <strong>Quick Upload PDF / DOCX</strong> above
+                        {isLoopMode ? '' : ', add quick skills below,'} or start right away with standard round questions.
                       </p>
                     </div>
                   </div>
                 )}
 
-                {/* Optional Quick Skills fallback when no resume is attached */}
-                {!useResume && (
+                {/* Optional Quick Skills fallback when no resume is attached (Single Round mode) */}
+                {!isLoopMode && !useResume && (
                   <div className="space-y-2 pt-1 border-t border-border/60">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="lobby-quick-skills" className="text-xs text-muted-foreground">
@@ -798,43 +810,47 @@ export default function InterviewLobby() {
                 <div>
                   <CardTitle className="text-sm font-medium">Session Length &amp; Mode</CardTitle>
                   <CardDescription className="text-xs">
-                    {mode === 'questions'
-                      ? 'Choose a quick preset or set 1 to 20 adaptive questions'
-                      : 'Time-boxed session — interviewer wraps up when the timer expires'}
+                    {isLoopMode
+                      ? 'Choose 1 to 20 adaptive questions per round in your onsite loop'
+                      : mode === 'questions'
+                        ? 'Choose a quick preset or set 1 to 20 adaptive questions'
+                        : 'Time-boxed session — interviewer wraps up when the timer expires'}
                   </CardDescription>
                 </div>
-                <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setMode('questions')}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                      mode === 'questions'
-                        ? 'bg-background text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    <ListChecks className="size-3.5" />
-                    Questions
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('timed')}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                      mode === 'timed'
-                        ? 'bg-background text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    <Clock className="size-3.5" />
-                    Timed
-                  </button>
-                </div>
+                {!isLoopMode && (
+                  <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setMode('questions')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        mode === 'questions'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      <ListChecks className="size-3.5" />
+                      Questions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode('timed')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        mode === 'timed'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      <Clock className="size-3.5" />
+                      Timed
+                    </button>
+                  </div>
+                )}
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              {mode === 'questions' ? (
+              {isLoopMode || mode === 'questions' ? (
                 <>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex flex-wrap gap-2">
@@ -859,6 +875,7 @@ export default function InterviewLobby() {
                       {numQ[0]}{' '}
                       <span className="text-xs font-normal text-muted-foreground">
                         {numQ[0] === 1 ? 'question' : 'questions'}
+                        {isLoopMode ? ' / round' : ''}
                       </span>
                     </span>
                   </div>
