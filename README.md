@@ -568,7 +568,7 @@ The application startup seeds a demo user for convenience. The demo account beha
 
 ## Deployment Architecture
 
-No Docker, Compose, Render, Vercel, Netlify, Fly, or CI workflow configuration is present in the repository.
+The repository includes container definitions (`backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `docker-compose.yml`), a Vercel SPA rewrite configuration (`frontend/vercel.json`), and a GitHub Actions CI workflow (`.github/workflows/ci.yml`), detailed below. No Netlify or Fly configuration is present in the repository.
 
 The source does contain environment-aware backend and frontend defaults:
 
@@ -591,6 +591,64 @@ Production considerations include:
 - Gemini API quota and model availability
 - Multiple-worker-safe session locking
 - Persistent logging and metrics storage
+
+---
+
+## Docker and CI/CD
+
+### Container and Workflow Files
+
+- `backend/Dockerfile` and `backend/.dockerignore`: Backend container image build and build-context exclusions.
+- `frontend/Dockerfile`, `frontend/.dockerignore`, and `frontend/nginx.conf`: Multi-stage frontend image build and Nginx static/SPA serving configuration.
+- `docker-compose.yml`: Multi-service container definition for `backend`, `frontend`, and an optional `mongo` service.
+- `.github/workflows/ci.yml`: GitHub Actions continuous integration workflow (`CI`).
+- `frontend/vercel.json`: Configures SPA route `rewrites` from `/(.*)` to `/index.html`.
+
+### Backend and Frontend Images
+
+- **Backend (`backend/Dockerfile`):**
+  - Base image: `python:3.13-slim` with `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONPATH=/app`, and `PIP_NO_CACHE_DIR=1`.
+  - Sets `WORKDIR /app`, copies `requirements.txt` to `/app/backend/requirements.txt`, installs dependencies via `pip install --upgrade pip && pip install -r /app/backend/requirements.txt`, and copies the backend source into `/app/backend`.
+  - Creates `/app/uploads/resumes`, `/app/uploads/optimized_resumes`, and `/app/docs/metrics` owned by non-root user `appuser`.
+  - Exposes port `8000`, defines a `HEALTHCHECK` against `http://127.0.0.1:8000/health`, and starts with `uvicorn backend.app:app --host 0.0.0.0 --port 8000`.
+- **Frontend (`frontend/Dockerfile` and `frontend/nginx.conf`):**
+  - Builder stage uses `node:22-alpine`, copies `package.json` and `package-lock.json`, runs `npm ci`, copies the frontend source, accepts `ARG VITE_API_URL=http://localhost:8000`, and builds with `npm run build`.
+  - Runtime stage uses `nginx:1.27-alpine`, copies `nginx.conf` to `/etc/nginx/conf.d/default.conf` and `/app/dist` to `/usr/share/nginx/html`, exposes port `80`, and runs `nginx -g "daemon off;"`.
+  - `frontend/nginx.conf` listens on port `80`, serves immutable 1-year cached assets under `/assets/`, and falls back all other paths with `try_files $uri $uri/ /index.html;` for client-side routing.
+
+### Compose Services (`docker-compose.yml`)
+
+- **`backend` (`probeai-backend`):** Builds `./backend/Dockerfile`, maps port `8000:8000`, loads `./backend/.env`, sets `FRONTEND_URL` (`http://localhost:5173` default), and mounts named volume `uploads_data:/app/uploads`.
+- **`frontend` (`probeai-frontend`):** Builds `./frontend/Dockerfile` with build arg `VITE_API_URL` (`http://localhost:8000` default), maps port `5173:80`, and depends on `backend`.
+- **`mongo` (`probeai-mongo`, profile `local-db`):** Optional `mongo:8` container mapping port `27017:27017` and mounting named volume `mongo_data:/data/db`.
+- **Volumes and Environment Variable Names:** Declares `uploads_data` and `mongo_data`, and reads `./backend/.env` plus `FRONTEND_URL` and `VITE_API_URL`.
+
+### Commands Defined in the Configuration Files
+
+- Backend dependencies & start (`backend/Dockerfile`):
+  - `pip install --upgrade pip && pip install -r /app/backend/requirements.txt`
+  - `uvicorn backend.app:app --host 0.0.0.0 --port 8000`
+- Frontend dependencies & build (`frontend/Dockerfile`):
+  - `npm ci`
+  - `npm run build`
+- Note: `docker-compose.yml` does not embed Compose CLI commands in comments; no container run commands were executed.
+
+### GitHub Actions CI (`.github/workflows/ci.yml`)
+
+- **Triggers:** `push` and `pull_request` events targeting branch `main`.
+- **Job `backend-tests` (`Backend Tests (pytest)` on `ubuntu-latest`):**
+  1. `Checkout repository` (`actions/checkout@v4`)
+  2. `Set up Python 3.13` (`actions/setup-python@v5`, `python-version: "3.13"`, `pip` cache on `backend/requirements.txt`)
+  3. `Install backend dependencies`: `python -m pip install --upgrade pip` and `pip install -r backend/requirements.txt`
+  4. `Run backend test suite` (`PYTHONPATH: .`): `pytest -q backend/ai/tests tests`
+- **Job `frontend-build` (`Frontend Typecheck & Build` on `ubuntu-latest`, `working-directory: frontend`):**
+  1. `Checkout repository` (`actions/checkout@v4`)
+  2. `Set up Node.js 22` (`actions/setup-node@v4`, `node-version: "22"`, `npm` cache on `frontend/package-lock.json`)
+  3. `Install frontend dependencies`: `npm ci`
+  4. `TypeScript typecheck`: `npx tsc --noEmit`
+  5. `Build production bundle`: `npm run build`
+
+The benchmark results in `eval/` were measured on a local setup (`uvicorn` and `vite`), not in Docker or in CI.
 
 ---
 
